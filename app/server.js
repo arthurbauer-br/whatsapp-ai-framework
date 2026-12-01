@@ -1552,8 +1552,14 @@ app.post('/api/clear-auth', async (req, res) => {
             whatsappSocket = null;
         }
 
-        // Delete auth folder
-        await fs.rm(AUTH_FOLDER, { recursive: true, force: true });
+        // Apaga o CONTEUDO da pasta, nao a pasta. No Docker, auth_info e um
+        // volume montado: remover o proprio ponto de montagem da EBUSY - e o
+        // erro saia depois de os arquivos ja terem sido apagados, deixando o
+        // painel sem saber que a sessao tinha sido limpa.
+        const itens = await fs.readdir(AUTH_FOLDER).catch(() => []);
+        await Promise.all(itens.map((nome) =>
+            fs.rm(path.join(AUTH_FOLDER, nome), { recursive: true, force: true })
+        ));
 
         connectionStatus = 'disconnected';
         currentQR = null;
