@@ -222,6 +222,64 @@ async function registrarEnviadaPeloCelular(sock, msg, telefone, texto, tipoMsg, 
 }
 
 /**
+ * Converte um audio qualquer para nota de voz do WhatsApp: Opus mono 48 kHz
+ * dentro de OGG, sem metadados.
+ *
+ * Por que: o MediaRecorder do Android grava um OGG/Opus que toca no proprio
+ * aparelho, mas o WhatsApp recusa - o cliente recebe a bolinha e o audio nao
+ * abre, em Android e em iPhone. Reencodar com o libopus resolve, e de quebra
+ * o .m4a dos aparelhos antigos passa a chegar como nota de voz tambem.
+ *
+ * Arquivo temporario em vez de pipe: o .m4a do Android guarda o indice no
+ * FIM do arquivo, e o ffmpeg nao consegue ler isso de uma entrada sem seek.
+ *
+ * Devolve null em qualquer falha (inclusive ffmpeg ausente na imagem); quem
+ * chama manda o original.
+ */
+async function converterAudio(buffer) {
+    const os = require('os');
+    const path = require('path');
+    const fs = require('fs').promises;
+    const { execFile } = require('child_process');
+
+    const base = path.join(os.tmpdir(), `audio-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const entrada = `${base}.in`;
+    const saida = `${base}.ogg`;
+    try {
+        await fs.writeFile(entrada, buffer);
+        await new Promise((resolve, reject) => {
+            execFile('ffmpeg', [
+                '-hide_banner', '-loglevel', 'error', '-y',
+                '-i', entrada,
+                '-vn', '-map_metadata', '-1',
+                '-ac', '1', '-ar', '48000',
+                '-c:a', 'libopus', '-b:a', '32k', '-application', 'voip',
+                '-avoid_negative_ts', 'make_zero',
+                '-f', 'ogg', saida,
+            ], { timeout: 60000 }, (erro, _out, stderr) => {
+                if (erro) {
+                    erro.message = erro.code === 'ENOENT'
+                        ? 'ffmpeg not installed in the image'
+                        : `${erro.message} ${String(stderr || '').slice(0, 200)}`;
+                    return reject(erro);
+                }
+                resolve();
+            });
+        });
+        const convertido = await fs.readFile(saida);
+        if (!convertido.length) return null;
+        console.log(`[Midia] audio converted ${buffer.length} -> ${convertido.length} bytes`);
+        return convertido;
+    } catch (erro) {
+        console.log(`[Midia] audio conversion failed, sending original: ${erro.message}`);
+        return null;
+    } finally {
+        fs.unlink(entrada).catch(() => {});
+        fs.unlink(saida).catch(() => {});
+    }
+}
+
+/**
  * Build the Baileys payload for an outgoing file.
  *
  * Audio goes as ptt (push to talk) only when it arrives as ogg/opus -
@@ -252,4 +310,4 @@ function montarEnvio(tipo, buffer, nome, mime, legenda) {
     }
 }
 
-module.exports = { descrever, guardarRecebida, registrarEnviadaPeloCelular, montarEnvio, TIPOS, MAX_BYTES };
+module.exports = { descrever, guardarRecebida, registrarEnviadaPeloCelular, converterAudio, montarEnvio, TIPOS, MAX_BYTES };

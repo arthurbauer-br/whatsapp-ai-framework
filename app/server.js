@@ -1281,7 +1281,19 @@ app.post('/api/send-midia',
             // is a message, and letting media skip the queue would put two
             // chats "typing" at once - exactly what the queue exists to
             // prevent.
-            const conteudo = midias.montarEnvio(tipo, buffer, nome, mime, legenda);
+            // Audio passa pelo ffmpeg antes: o gravador do Android gera um
+            // OGG que o WhatsApp recusa tocar. Se a conversao falhar, vai o
+            // original - pior caso e o comportamento de antes.
+            let arquivo = buffer;
+            let mimeFinal = mime;
+            if (tipo === 'audio') {
+                const convertido = await midias.converterAudio(buffer);
+                if (convertido) {
+                    arquivo = convertido;
+                    mimeFinal = 'audio/ogg; codecs=opus';
+                }
+            }
+            const conteudo = midias.montarEnvio(tipo, arquivo, nome, mimeFinal, legenda);
             const result = await safeSendMessage(
                 whatsappSocket, check.jid, conteudo, '', antiBanManager,
             );
