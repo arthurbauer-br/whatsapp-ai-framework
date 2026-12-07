@@ -159,6 +159,69 @@ async function guardarRecebida(sock, msg, telefone, dispatcher) {
 }
 
 /**
+ * Mensagem que VOCE mandou pelo celular, fora do aplicativo.
+ *
+ * O WhatsApp entrega ao bot uma copia de tudo que a conta envia de outro
+ * aparelho. Antes ela era descartada (fromMe), e a conversa no aplicativo
+ * ficava sem metade do dialogo - e a foto, que so este processo consegue
+ * decifrar, nao chegava nunca.
+ *
+ * Diferente da recebida, aqui ninguem grava a linha de texto: o n8n nao ve
+ * mensagem propria. Entao vai tudo numa chamada so - texto e, se houver,
+ * o arquivo - e a API cria a linha 'saida' e a midia juntas.
+ *
+ * Se o download falhar, a linha vai sem arquivo: melhor o atendente ver
+ * "[Image]" no historico do que nao ver que respondeu.
+ *
+ * Nunca lanca.
+ */
+async function registrarEnviadaPeloCelular(sock, msg, telefone, texto, tipoMsg, dispatcher) {
+    const messageId = msg.key?.id;
+    if (!messageId || !N8N_TOKEN) return null;
+
+    const info = descrever(msg.message);
+
+    try {
+        const form = new FormData();
+        form.append('whatsapp', telefone);
+        form.append('message_id', messageId);
+        form.append('tipo', info ? info.tipo : (tipoMsg || 'conversation'));
+        form.append('texto', texto || (info ? `[${info.tipo}]` : ''));
+
+        if (info && !(info.bytesEsperados && info.bytesEsperados > MAX_BYTES)) {
+            try {
+                // Mesmo cuidado do guardarRecebida: o dispatcher vai no
+                // terceiro argumento, em `options`, senao o download sai
+                // pelo IP do datacenter.
+                const buffer = await downloadMediaMessage(
+                    msg, 'buffer',
+                    dispatcher ? { options: { dispatcher } } : {},
+                    { logger: semLog, reuploadRequest: sock.updateMediaMessage },
+                );
+                if (buffer && buffer.length && buffer.length <= MAX_BYTES) {
+                    form.append('nome', info.nome);
+                    form.append('mime', info.mime);
+                    form.append('arquivo', new Blob([buffer], { type: info.mime || 'application/octet-stream' }), info.nome);
+                }
+            } catch (erro) {
+                console.log(`[Midia] phone-sent ${info.tipo} download failed: ${erro.message}`);
+            }
+        }
+
+        await axios.post(`${API_URL}/api/atendimento/interno/saida`, form, {
+            headers: { 'X-N8N-Token': N8N_TOKEN },
+            timeout: 120000,
+            maxBodyLength: Infinity,
+            maxContentLength: Infinity,
+        });
+        return { tipo: info ? info.tipo : tipoMsg, messageId };
+    } catch (erro) {
+        console.log(`[Midia] failed to record phone-sent message: ${erro.message}`);
+        return null;
+    }
+}
+
+/**
  * Build the Baileys payload for an outgoing file.
  *
  * Audio goes as ptt (push to talk) only when it arrives as ogg/opus -
@@ -189,4 +252,4 @@ function montarEnvio(tipo, buffer, nome, mime, legenda) {
     }
 }
 
-module.exports = { descrever, guardarRecebida, montarEnvio, TIPOS, MAX_BYTES };
+module.exports = { descrever, guardarRecebida, registrarEnviadaPeloCelular, montarEnvio, TIPOS, MAX_BYTES };

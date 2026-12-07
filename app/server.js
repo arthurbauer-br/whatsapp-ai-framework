@@ -461,6 +461,14 @@ async function startWhatsApp() {
             if (type !== 'notify') return;
 
             for (const msg of messages) {
+                // fromMe dentro de 'notify' = digitado no CELULAR. O que o
+                // proprio bot envia chega como 'append' e ja parou acima.
+                // Vai so para o historico do aplicativo: nada de n8n nem de
+                // anti-ban, senao o bot "responderia" a voce mesmo.
+                if (msg.key?.fromMe) {
+                    registrarDoCelular(msg);
+                    continue;
+                }
                 await handleIncomingMessage(msg);
             }
         });
@@ -551,6 +559,33 @@ function porContato(chave, tarefa) {
         if (filaPorContato.get(chave) === fim) filaPorContato.delete(chave);
     });
     return atual;
+}
+
+/**
+ * Mensagem que voce mandou pelo celular: copia para o historico do aplicativo.
+ *
+ * Nao e aguardada - uma foto pode levar segundos para descer pelo proxy, e
+ * isso nao pode segurar as mensagens seguintes do mesmo lote.
+ */
+function registrarDoCelular(msg) {
+    (async () => {
+        const jid = msg.key?.remoteJid || '';
+        if (!jid || jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter')) return;
+
+        const { text, messageType } = extractMessageContent(msg.message);
+        // Reacao, edicao, revogacao e outras mensagens de protocolo nao tem
+        // texto nem midia: nao viram linha no historico.
+        if (!text && !midias.descrever(msg.message)) return;
+
+        const phoneNumber = await resolvePhoneNumber(msg.key);
+        // Conversa consigo mesmo ("Voce") nao e atendimento.
+        if (!phoneNumber || phoneNumber === connectedPhone) return;
+
+        const info = await midias.registrarEnviadaPeloCelular(
+            whatsappSocket, msg, phoneNumber, text, messageType, PROXY_DISPATCHER,
+        );
+        if (info) logActivity(`Sent from phone to ${phoneNumber} [${info.tipo}]`, 'info');
+    })().catch((erro) => console.log(`[Celular] failed: ${erro.message}`));
 }
 
 /**
